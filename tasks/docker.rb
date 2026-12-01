@@ -10,10 +10,13 @@ require_relative '../lib/inventory_helper'
 
 # If systemd is running for init, wait until it has finished starting up. Until then
 # apt-get update can fail with "Unknown error executing apt-key" on Ubuntu 22.04,
-# and package installs can race units that are still starting. Gives up after a minute.
+# and package installs can race units that are still starting. Waits at least two
+# seconds and gives up after a minute. PID 1 is checked by name, not by its path,
+# since that path differs between images with and without a merged /usr. The count
+# is compared with -gt and -lt: inside [[ ]], > compares strings, so 3 > 20 is true.
 def wait_for_systemd(container)
-  check_init_cmd = 'if [[ "$(readlink /proc/1/exe)" == "/usr/lib/systemd/systemd" ]]; then ' \
-                   'count=0 ; while ! [[ "$(systemctl is-system-running)" =~ ^running|degraded$ && $count > 20 ]] && [[ $count -lt 600 ]]; ' \
+  check_init_cmd = 'if [[ "$(cat /proc/1/comm)" == systemd ]]; then ' \
+                   'count=0 ; while ! [[ "$(systemctl is-system-running)" =~ ^(running|degraded)$ && $count -gt 20 ]] && [[ $count -lt 600 ]]; ' \
                    'do sleep 0.1 ; count=$((count+1)) ; done ; fi'
   docker_exec(container, "bash -c '#{check_init_cmd}'")
 end
@@ -190,6 +193,9 @@ def provision(docker_platform, inventory, vars)
 
   { status: 'ok', node_name: inventory_node['name'], node: inventory_node }
 end
+
+# Loaded by spec/tasks/docker_spec.rb for its functions; only bolt runs the task.
+return unless __FILE__ == $PROGRAM_NAME
 
 params = JSON.parse($stdin.read)
 platform = params['platform']
