@@ -8,9 +8,20 @@ require_relative '../lib/task_helper'
 require_relative '../lib/docker_helper'
 require_relative '../lib/inventory_helper'
 
+# If systemd is running for init, wait until it has finished starting up. Until then
+# apt-get update can fail with "Unknown error executing apt-key" on Ubuntu 22.04,
+# and package installs can race units that are still starting. Gives up after a minute.
+def wait_for_systemd(container)
+  check_init_cmd = 'if [[ "$(readlink /proc/1/exe)" == "/usr/lib/systemd/systemd" ]]; then ' \
+                   'count=0 ; while ! [[ "$(systemctl is-system-running)" =~ ^running|degraded$ && $count > 20 ]] && [[ $count -lt 600 ]]; ' \
+                   'do sleep 0.1 ; count=$((count+1)) ; done ; fi'
+  docker_exec(container, "bash -c '#{check_init_cmd}'")
+end
+
 def install_ssh_components(distro, version, container)
   case distro
   when %r{debian}, %r{ubuntu}, %r{cumulus}
+    wait_for_systemd(container)
     warn '!!! Disabling ESM security updates for ubuntu - no access without privilege !!!'
     docker_exec(container, 'rm -f /etc/apt/sources.list.d/ubuntu-esm-infra-trusty.list')
     docker_exec(container, 'apt-get update')
@@ -25,11 +36,7 @@ def install_ssh_components(distro, version, container)
                         'rpm --rebuilddb; ' \
                         'yum clean all"')
     else
-      # If systemd is running for init, ensure systemd has finished starting up before proceeding:
-      check_init_cmd = 'if [[ "$(readlink /proc/1/exe)" == "/usr/lib/systemd/systemd" ]]; then ' \
-                       'count=0 ; while ! [[ "$(systemctl is-system-running)" =~ ^running|degraded$ && $count > 20 ]]; ' \
-                       'do sleep 0.1 ; count=$((count+1)) ; done ; fi'
-      docker_exec(container, "bash -c '#{check_init_cmd}'")
+      wait_for_systemd(container)
     end
     packager = (version.to_i > 8) ? 'dnf' : 'yum'
     docker_exec(container, "#{packager} install -y sudo openssh-server openssh-clients")
